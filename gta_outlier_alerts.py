@@ -66,7 +66,7 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 # ----------------------------- helpers ------------------------------------
 
 
-def http_json(url, data=None):
+def http_json(url, data=None, fatal=True):
     body = json.dumps(data).encode() if data is not None else None
     req = urllib.request.Request(
         url, data=body, headers={"Content-Type": "application/json"} if body else {}
@@ -76,6 +76,9 @@ def http_json(url, data=None):
             return json.load(resp)
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
+        if not fatal:
+            print(f"Warning: HTTP {e.code}: {detail[:200]}")
+            return None
         if "quotaExceeded" in detail:
             sys.exit("YouTube API quota exceeded. It resets at midnight Pacific time.")
         sys.exit(f"HTTP {e.code} from {url.split('?')[0]}: {detail[:300]}")
@@ -118,6 +121,14 @@ def fmt_age(published):
 
 def link(video_id):
     return f"https://youtu.be/{video_id}"
+
+
+def best_thumbnail(snippet, video_id):
+    thumbs = snippet.get("thumbnails", {})
+    for key in ("maxres", "standard", "high", "medium", "default"):
+        if key in thumbs:
+            return thumbs[key]["url"]
+    return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
 
 
 def parse_duration(s):
@@ -175,6 +186,7 @@ def video_details(ids):
                 "duration": parse_duration(item.get("contentDetails", {}).get("duration", "")),
                 "is_live": "liveStreamingDetails" in item
                 or sn.get("liveBroadcastContent", "none") != "none",
+                "thumbnail": best_thumbnail(sn, item["id"]),
             }
     return out
 
@@ -252,29 +264,52 @@ def competition(video):
 # ----------------------------- Telegram -----------------------------------
 
 
-def build_message(video, rivals):
+def build_caption(video):
     e = html.escape
-    lines = [
+    text = "\n".join([
         f"🔥 <b>{e(video['title'])}</b>",
         f"{e(video['channel'])} · {fmt_num(video['views'])} views · "
         f"{fmt_num(video['subs'])} subs · {fmt_age(video['published'])}",
         link(video["id"]),
-    ]
-    if rivals:
-        lines += ["", "<b>Competition:</b>"]
-        for i, r in enumerate(rivals, 1):
-            lines.append(
-                f"{i}. {e(r['title'])} - {fmt_num(r['views'])} views, "
-                f"{fmt_num(r['subs'])} subs, {fmt_age(r['published'])}\n{link(r['id'])}"
-            )
+    ])
+    return text
+
+
+def build_competition(rivals):
+    e = html.escape
+    lines = ["<b>Competition:</b>"]
+    for i, r in enumerate(rivals, 1):
+        lines.append(
+            f"{i}. {e(r['title'])} - {fmt_num(r['views'])} views, "
+            f"{fmt_num(r['subs'])} subs, {fmt_age(r['published'])}\n{link(r['id'])}"
+        )
     return "\n".join(lines)
 
 
-def send_telegram(text):
-    http_json(
-        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-        {"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML"},
+def send_telegram(text, preview=True):
+    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML"}
+    if not preview:
+        payload["disable_web_page_preview"] = True
+    http_json(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", payload)
+
+
+def send_alert(video, rivals):
+    """Thumbnail + caption as one photo message, then the competition list as text."""
+    caption = build_caption(video)  # well under Telegram's 1024-character caption limit
+    sent = http_json(
+        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto",
+        {
+            "chat_id": TELEGRAM_CHAT_ID,
+            "photo": video["thumbnail"],
+            "caption": caption,
+            "parse_mode": "HTML",
+        },
+        fatal=False,
     )
+    if sent is None:  # photo failed: fall back to a plain text alert (link preview shows the thumbnail)
+        send_telegram(caption)
+    if rivals:
+        send_telegram(build_competition(rivals), preview=False)
 
 
 # ----------------------------- state / main -------------------------------
@@ -315,11 +350,13 @@ def main():
 
     for v in new:
         rivals = competition(v) if COMPETITION_ENABLED else []
-        msg = build_message(v, rivals)
         if dry:
-            print("\n" + re.sub(r"</?b>", "", html.unescape(msg)) + "\n")
+            text = build_caption(v) + "\nThumbnail: " + v["thumbnail"]
+            if rivals:
+                text += "\n\n" + build_competition(rivals)
+            print("\n" + re.sub(r"</?b>", "", html.unescape(text)) + "\n")
         else:
-            send_telegram(msg)
+            send_alert(v, rivals)
             seen.append(v["id"])
 
     if not dry:
