@@ -42,6 +42,8 @@ QUERIES = [
 MIN_VIEWS = 10_000          # alert threshold
 MAX_SUBS = 100_000          # channel must have fewer subscribers than this
 MAX_AGE_HOURS = 12          # video must be newer than this
+MIN_DURATION_SECONDS = 181  # skip Shorts: they can run up to 3 min, so require longer than that
+EXCLUDE_LIVESTREAMS = True  # skip live, upcoming and past livestreams (also catches premieres)
 MAX_ALERTS_PER_RUN = 5      # safety cap (also protects your quota)
 COMPETITION_ENABLED = True  # +100 quota units per alert
 COMPETITION_DAYS = 14       # how far back to look for similar videos
@@ -118,6 +120,24 @@ def link(video_id):
     return f"https://youtu.be/{video_id}"
 
 
+def parse_duration(s):
+    """ISO 8601 duration (e.g. 'PT12M5S') -> seconds. Returns 0 if missing/unparseable."""
+    m = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", s or "")
+    if not m:
+        return 0
+    d, h, mi, sec = (int(x) if x else 0 for x in m.groups())
+    return d * 86400 + h * 3600 + mi * 60 + sec
+
+
+def is_long_form(v):
+    """True for regular long-form uploads: not a Short, not a livestream."""
+    if v["duration"] < MIN_DURATION_SECONDS:
+        return False
+    if EXCLUDE_LIVESTREAMS and v["is_live"]:
+        return False
+    return True
+
+
 # ----------------------------- YouTube ------------------------------------
 
 
@@ -137,7 +157,11 @@ def search_ids(query, published_after, max_results=50):
 def video_details(ids):
     out = {}
     for batch in chunks(ids):
-        data = yt("videos", part="snippet,statistics", id=",".join(batch))
+        data = yt(
+            "videos",
+            part="snippet,statistics,contentDetails,liveStreamingDetails",
+            id=",".join(batch),
+        )
         for item in data.get("items", []):
             sn, st = item["snippet"], item.get("statistics", {})
             out[item["id"]] = {
@@ -148,6 +172,9 @@ def video_details(ids):
                 "channel": sn["channelTitle"],
                 "published": parse_time(sn["publishedAt"]),
                 "views": int(st["viewCount"]) if "viewCount" in st else 0,
+                "duration": parse_duration(item.get("contentDetails", {}).get("duration", "")),
+                "is_live": "liveStreamingDetails" in item
+                or sn.get("liveBroadcastContent", "none") != "none",
             }
     return out
 
@@ -178,6 +205,7 @@ def find_outliers():
         v for v in videos.values()
         if v["views"] >= MIN_VIEWS
         and v["published"] >= after
+        and is_long_form(v)
         and TOPIC_RE.search(v["title"] + " " + v["description"])
     ]
     if not candidates:
@@ -213,7 +241,7 @@ def competition(video):
     subs = channel_subs(v["channel_id"] for v in details.values())
     rivals = []
     for v in details.values():
-        if not TOPIC_RE.search(v["title"] + " " + v["description"]):
+        if not is_long_form(v) or not TOPIC_RE.search(v["title"] + " " + v["description"]):
             continue
         v["subs"] = subs.get(v["channel_id"])
         rivals.append(v)
