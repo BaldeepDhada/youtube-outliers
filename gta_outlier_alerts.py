@@ -46,16 +46,16 @@ from pathlib import Path
 
 QUERIES = ["GTA 6|GTA VI|GTA6"]  # "|" means OR
 HOURS_AGO = 24                   # search window AND maximum video age
-MAX_PAGES = 5                    # pages of results per query (100 quota units each)
+MAX_PAGES = 10                    # pages of results per query (100 quota units each)
 MAX_RESULTS_PER_PAGE = 50
 SEARCH_ORDER = "date"            # "date" = newest first, "viewCount" = most-viewed first
 
 MIN_VIEWS = 10_000
 MAX_SUBS = 100_000
 MIN_VIEWS_PER_HOUR = 0           # optional speed filter, e.g. 1000
-MIN_DURATION_SECONDS = 181       # Shorts can run up to 3 min, so require longer than that
+MIN_DURATION_SECONDS = 80       # Shorts can run up to 3 min, so require longer than that
 EXCLUDE_LIVESTREAMS = True       # skips live, upcoming and past streams (also premieres)
-MAX_ALERTS_PER_RUN = 5
+MAX_ALERTS_PER_RUN = 10
 
 COMPETITION_ENABLED = True       # +100 quota units per alert
 COMPETITION_DAYS = 14
